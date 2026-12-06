@@ -28,7 +28,7 @@ except ImportError:
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 logger = logging.getLogger("honeypot")
 
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.3"
 PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
 PUBLIC_SERVICE_NAME = os.getenv("PUBLIC_SERVICE_NAME", "customer-portal")
 MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
@@ -221,10 +221,16 @@ def _actors(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ip = event.get("observed_ip") or "unknown"
         fingerprint = event.get("header_fingerprint") or "unknown"
         key = (ip, fingerprint)
-        actor = grouped.setdefault(key, {"observed_ip": ip, "geo": event.get("geo"), "header_fingerprint": fingerprint, "user_agent": event.get("user_agent") or "—", "events": 0, "max_risk": 0, "attack_types": set(), "first_seen": event.get("timestamp"), "last_seen": event.get("timestamp")})
+        actor = grouped.setdefault(key, {"observed_ip": ip, "geo": event.get("geo"), "header_fingerprint": fingerprint, "user_agent": event.get("user_agent") or "—", "events": 0, "max_risk": 0, "attack_types": set(), "methods": set(), "paths": set(), "signals": set(), "cookies_seen": False, "authorization_seen": False, "first_seen": event.get("timestamp"), "last_seen": event.get("timestamp")})
         actor["events"] += 1
         actor["max_risk"] = max(actor["max_risk"], int(event.get("risk_score") or 0))
         actor["attack_types"].update(event.get("attack_types", []))
+        actor["methods"].add(event.get("method") or "—")
+        if event.get("path"):
+            actor["paths"].add(event["path"])
+        actor["signals"].update(event.get("signals", []))
+        actor["cookies_seen"] = actor["cookies_seen"] or bool(event.get("cookies_present"))
+        actor["authorization_seen"] = actor["authorization_seen"] or bool(event.get("authorization_present"))
         timestamp = event.get("timestamp") or ""
         if timestamp and (not actor["first_seen"] or timestamp < actor["first_seen"]):
             actor["first_seen"] = timestamp
@@ -232,7 +238,8 @@ def _actors(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             actor["last_seen"] = timestamp
     result = []
     for actor in grouped.values():
-        actor["attack_types"] = sorted(actor["attack_types"])
+        for field in ("attack_types", "methods", "paths", "signals"):
+            actor[field] = sorted(actor[field])
         result.append(actor)
     return sorted(result, key=lambda item: (item["max_risk"], item["events"]), reverse=True)[:100]
 
