@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="60">
+  <title>Honeypot Toolkit Dashboard</title>
+  <style>
+    :root { --bg:#f3f6fb; --panel:#fff; --ink:#1f2933; --muted:#52606d; --line:#d9e2ec; --accent:#2563eb; --header:#172554; --track:#edf2f7; --danger:#b91c1c; --warn:#b45309; }
+    :root[data-theme="dark"] { --bg:#0f172a; --panel:#172033; --ink:#e5edf8; --muted:#a9b8cc; --line:#334155; --accent:#60a5fa; --header:#020617; --track:#263449; --danger:#fca5a5; --warn:#fdba74; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:linear-gradient(180deg,#e8eef5 0,var(--bg) 240px); color:var(--ink); font-family:"Segoe UI",Tahoma,sans-serif; }
+    [data-theme="dark"] body { background:linear-gradient(180deg,#0b1220 0,var(--bg) 240px); }
+    header { padding:2rem 1.5rem 2.25rem; color:#fff; background:radial-gradient(circle at 85% 10%,#3b82f6 0,transparent 35%),linear-gradient(135deg,var(--header),#1e40af); }
+    .header-inner, main { max-width:1500px; margin:auto; }
+    .eyebrow { color:#bfdbfe; font-size:.72rem; font-weight:700; letter-spacing:.14em; }
+    h1 { margin:.35rem 0; font-size:clamp(1.8rem,3vw,2.6rem); letter-spacing:-.04em; }
+    h2 { margin-top:0; font-size:1.05rem; }
+    .sub { color:#dbeafe; margin:0; max-width:800px; }
+    .actions { display:flex; gap:.6rem; margin-top:1rem; flex-wrap:wrap; }
+    button { border:1px solid #ffffff55; border-radius:999px; padding:.55rem .9rem; color:#fff; background:#0f172a44; cursor:pointer; font:inherit; }
+    button:hover { background:#0f172a88; }
+    main { padding:1rem 1.5rem 2rem; }
+    .cards, .grid, .charts { display:grid; gap:1rem; }
+    .cards { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+    .grid { grid-template-columns:1fr 1fr; margin-top:1rem; }
+    .charts { grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-top:1rem; }
+    .panel, .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:0 8px 24px #1e40af0f; padding:1rem; }
+    .card strong { display:block; color:var(--accent); font-size:1.7rem; }
+    .card span, .muted { color:var(--muted); font-size:.85rem; }
+    .bar-list { display:grid; gap:.65rem; }
+    .bar-row { display:grid; grid-template-columns:7.5rem 1fr 2rem; gap:.55rem; align-items:center; font-size:.82rem; }
+    .bar-track { height:.75rem; background:var(--track); border-radius:999px; overflow:hidden; }
+    .bar-fill { height:100%; border-radius:999px; background:var(--accent); }
+    .bar-fill.high { background:#ea580c; } .bar-fill.medium { background:#ca8a04; } .bar-fill.low { background:#0284c7; }
+    .risk { width:100px; height:100px; margin:.4rem auto 1rem; border-radius:50%; display:grid; place-items:center; background:conic-gradient(var(--danger) calc(var(--risk) * 1%), var(--track) 0); }
+    .risk::after { content:attr(data-label); width:68px; height:68px; display:grid; place-items:center; border-radius:50%; background:var(--panel); font-weight:700; }
+    ul { list-style:none; padding:0; margin:0; }
+    li { display:flex; justify-content:space-between; gap:1rem; padding:.55rem 0; border-bottom:1px solid var(--line); }
+    .table-wrap { overflow:auto; }
+    table { width:100%; border-collapse:collapse; font-size:.86rem; }
+    th, td { text-align:left; padding:.6rem .4rem; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
+    th { color:var(--muted); font-size:.72rem; letter-spacing:.05em; text-transform:uppercase; }
+    .badge { display:inline-block; padding:.18rem .5rem; border-radius:999px; background:#fee2e2; color:var(--danger); font-size:.75rem; font-weight:700; }
+    [data-theme="dark"] .badge { background:#7f1d1d; color:#fecaca; }
+    .mono { font-family:Consolas,"Courier New",monospace; }
+    @media (max-width:800px) { .grid { grid-template-columns:1fr; } main { padding:1rem; } header { padding:1.5rem 1rem 2rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="eyebrow">SECURITY OBSERVABILITY</div>
+      <h1>Honeypot Toolkit</h1>
+      <p class="sub">Deception telemetry, attack classification and defensive visibility for isolated web decoys.</p>
+      <div class="actions"><button id="theme-toggle" type="button">🌙 Dark theme</button><button id="refresh" type="button">↻ Refresh</button></div>
+    </div>
+  </header>
+  <main>
+    <section class="cards">
+      <div class="card"><strong>{{ summary.total_events }}</strong><span>Total events</span></div>
+      <div class="card"><strong>{{ summary.high_risk_events }}</strong><span>High-risk events</span></div>
+      <div class="card"><strong>{{ summary.unique_ips }}</strong><span>Observed IPs</span></div>
+      <div class="card"><strong>{{ summary.top_attacks|length }}</strong><span>Attack categories</span></div>
+    </section>
+    <section class="charts">
+      <article class="panel"><h2>Attack categories</h2><div id="attacks" class="bar-list"></div></article>
+      <article class="panel"><h2>Most requested routes</h2><div id="paths" class="bar-list"></div></article>
+      <article class="panel"><h2>Risk overview</h2><div class="risk" style="--risk:{{ 100 if summary.high_risk_events else 0 }}" data-label="{{ summary.high_risk_events }}"></div><p class="muted" style="text-align:center">High-risk events in the current event window</p></article>
+    </section>
+    <section class="panel" style="margin-top:1rem"><h2>Recent events</h2><div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Observed IP</th><th>Event</th><th>Route</th><th>Risk</th><th>Attack types</th><th>Latency</th></tr></thead><tbody>
+      {% for event in events %}<tr><td class="mono">{{ event.timestamp }}</td><td class="mono">{{ event.observed_ip }}</td><td>{{ event.event }}</td><td class="mono">{{ event.path }}</td><td><span class="badge">{{ event.risk_score }}</span></td><td>{{ event.attack_types|join(', ') or '—' }}</td><td>{{ event.duration_ms|default('—') }}{% if event.duration_ms is defined %} ms{% endif %}</td></tr>{% endfor %}
+    </tbody></table></div></section>
+  </main>
+  <script>
+    const summary = {{ summary|tojson }};
+    const renderBars = (target, rows, color) => {
+      const max = Math.max(...rows.map(row => row[1]), 1);
+      document.getElementById(target).innerHTML = rows.length ? rows.map(row => `<div class="bar-row"><span title="${row[0]}">${row[0]}</span><div class="bar-track"><div class="bar-fill ${color || ''}" style="width:${row[1] / max * 100}%"></div></div><b>${row[1]}</b></div>`).join('') : '<span class="muted">No data yet.</span>';
+    };
+    renderBars('attacks', summary.top_attacks, 'high');
+    renderBars('paths', summary.top_paths, 'low');
+    const root = document.documentElement;
+    const setTheme = theme => { root.dataset.theme = theme; document.getElementById('theme-toggle').textContent = theme === 'dark' ? '☀️ Light theme' : '🌙 Dark theme'; localStorage.setItem('honeypot-theme', theme); };
+    setTheme(localStorage.getItem('honeypot-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+    document.getElementById('theme-toggle').onclick = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+    document.getElementById('refresh').onclick = () => location.reload();
+  </script>
+</body>
+</html>

@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+import urllib.request
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from html import escape
+from typing import Any
+from urllib.parse import parse_qsl
+
+from flask import Flask, Response, g, jsonify, redirect, render_template, request
+
+try:
+    import geoip2.database
+except ImportError:
+    geoip2 = None
+
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
+logger = logging.getLogger("honeypot")
+
+APP_VERSION = "0.3.0"
+PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
+MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
+IDENTITY_SALT = os.getenv("IDENTITY_SALT", "local-development-salt")
+TRUST_PROXY = os.getenv("TRUST_PROXY", "false").lower() in {"1", "true", "yes"}
+EVENT_DB_PATH = os.getenv("EVENT_DB_PATH", "")
+GEOIP_DB = os.getenv("GEOIP_DB", "")
+DASHBOARD_TOKEN = os.getenv("DASHBOARD_TOKEN", "")
+DASHBOARD_ENABLED = os.getenv("DASHBOARD_ENABLED", "false").lower() in {"1", "true", "yes"}
+EXPOSE_VERSION = os.getenv("EXPOSE_VERSION", "false").lower() in {"1", "true", "yes"}
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}
+RATE_LIMIT = int(os.getenv("RATE_LIMIT", "120"))
+RATE_WINDOW = int(os.getenv("RATE_WINDOW", "60"))
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
+ALERT_MIN_RISK = int(os.getenv("ALERT_MIN_RISK", "70"))
+
+SCANNER_MARKERS = (
+    "sqlmap", "nikto", "nmap", "masscan", "gobuster", "feroxbuster",
+    "dirbuster", "wpscan", "nuclei", "zgrab", "acunetix", "nessus",
+)
+ATTACK_TYPES = {
+    "path_traversal": ("../", "..%2f", "%2e%2e", "/etc/passwd"),
+    "sql_injection": ("union select", "select%20", "or 1=1", "sleep(", "benchmark("),
+    "xss": ("<script", "%3cscript", "javascript:"),
+    "command_injection": ("cmd=", "powershell", "base64_decode", "<?php", "jndi:", "${jndi:"),
+}
+
+_rate_state: dict[str, deque[float]] = defaultdict(deque)
+_rate_lock = threading.Lock()
+_db_lock = threading.Lock()
+_geo_reader = None
+
+
+def _json_log(event: dict[str, Any]) -> None:
+    line = json.dumps(event, ensure_ascii=False, sort_keys=True)
+    logger.warning(line)
+    if EVENT_DB_PATH:
+        try:
+            directory = os.path.dirname(EVENT_DB_PATH)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with _db_lock, sqlite3.connect(EVENT_DB_PATH) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, timestamp TEXT, event TEXT, risk INTEGER, payload TEXT)")
+                db.execute("INSERT INTO events(timestamp, event, risk, payload) VALUES (?, ?, ?, ?)", (event.get("timestamp"), event.get("event"), event.get("risk_score", 0), line))
+                db.commit()
+        except (OSError, sqlite3.Error) as error:
+            logger.error(json.dumps({"event": "event_store_error", "error": type(error).__name__}))
+    if WEBHOOK_URL and event.get("event") != "request_completed" and event.get("risk_score", 0) >= ALERT_MIN_RISK:
+        threading.Thread(target=_send_alert, args=(event,), daemon=True).start()
+
+
+def _send_alert(event: dict[str, Any]) -> None:
+    try:
+        body = json.dumps({"source": "honeypot-toolkit", "event": event}).encode("utf-8")
+        request_data = urllib.request.Request(WEBHOOK_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request_data, timeout=3):
+            pass
+    except Exception as error:
+        logger.error(json.dumps({"event": "alert_delivery_error", "error": type(error).__name__}))
+
+
+def _hash_identity(value: str) -> str:
+    normalized = value.strip().lower().encode("utf-8", errors="ignore")
+    return hashlib.sha256(IDENTITY_SALT.encode() + b":" + normalized).hexdigest()[:16]
+
+
+def _client_ip() -> str:
+    return request.remote_addr or "unknown"
+
+
+def _observed_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if TRUST_PROXY and forwarded:
+        return forwarded.split(",", 1)[0].strip() or _client_ip()
+    return _client_ip()
+
+
+def _geo_info(ip: str) -> dict[str, Any] | None:
+    global _geo_reader
+    if not GEOIP_DB or not geoip2 or ":" in ip or ip.startswith(("10.", "192.168.", "172.")):
+        return None
+    try:
+        if _geo_reader is None:
+            _geo_reader = geoip2.database.Reader(GEOIP_DB)
+        city = _geo_reader.city(ip)
+        return {"country": city.country.iso_code, "country_name": city.country.name, "region": city.subdivisions.most_specific.name, "city": city.city.name, "latitude": city.location.latitude, "longitude": city.location.longitude}
+    except Exception:
+        return None
+
+
+def _body_metadata() -> tuple[int, str | None]:
+    body = request.get_data(cache=True)[:MAX_INSPECT_BYTES]
+    if not body:
+        return 0, None
+    return len(body), hashlib.sha256(body).hexdigest()
+
+
+def _signals(body_text: str = "") -> list[str]:
+    haystack = " ".join([request.path, request.query_string.decode("utf-8", errors="ignore"), request.headers.get("User-Agent", ""), body_text[:MAX_INSPECT_BYTES]]).lower()
+    found: list[str] = []
+    if any(marker in haystack for marker in SCANNER_MARKERS):
+        found.append("known_scanner")
+    if any(marker in haystack for markers in ATTACK_TYPES.values() for marker in markers):
+        found.append("attack_pattern")
+    return found
+
+
+def _attack_types(body_text: str = "") -> list[str]:
+    haystack = " ".join([request.path, request.query_string.decode("utf-8", errors="ignore"), body_text[:MAX_INSPECT_BYTES]]).lower()
+    return [name for name, markers in ATTACK_TYPES.items() if any(marker in haystack for marker in markers)]
+
+
+def _risk_score(signals: list[str], attack_types: list[str], event: str) -> int:
+    score = 5 + (25 if "known_scanner" in signals else 0) + (25 if "attack_pattern" in signals else 0)
+    score += min(30, len(attack_types) * 15)
+    if event in {"wordpress_login_attempt", "wordpress_xmlrpc_probe", "decoy_login_attempt"}:
+        score += 15
+    return min(score, 100)
+
+
+def _safe_query_preview() -> dict[str, Any]:
+    pairs = parse_qsl(request.query_string.decode("utf-8", errors="replace"), keep_blank_values=True)
+    sensitive = ("pass", "token", "secret", "key", "cookie", "auth", "session")
+    return {"keys": sorted({key for key, _ in pairs}), "values": {key: "[REDACTED]" if any(word in key.lower() for word in sensitive) else value[:128] for key, value in pairs[:20]}}
+
+
+def _header_fingerprint() -> str:
+    selected = (request.headers.get("User-Agent", ""), request.headers.get("Accept", ""), request.headers.get("Accept-Language", ""), request.headers.get("Accept-Encoding", ""), request.headers.get("Sec-CH-UA", ""), request.headers.get("Sec-Fetch-Site", ""))
+    return hashlib.sha256(("|".join(selected) + "|" + IDENTITY_SALT).encode()).hexdigest()[:20]
+
+
+def _request_event(event: str, **extra: Any) -> dict[str, Any]:
+    body_size, body_sha256 = _body_metadata()
+    body_text = request.get_data(cache=True)[:MAX_INSPECT_BYTES].decode("utf-8", errors="ignore")
+    signals = _signals(body_text)
+    attack_types = _attack_types(body_text)
+    return {"event": event, "profile": PROFILE, "request_id": g.get("request_id", request.headers.get("X-Request-ID", str(uuid.uuid4()))), "session_hash": g.get("session_hash"), "timestamp": datetime.now(timezone.utc).isoformat(), "client_ip": _client_ip(), "observed_ip": _observed_ip(), "forwarded_for": request.headers.get("X-Forwarded-For"), "geo": _geo_info(_observed_ip()), "method": request.method, "path": request.path, "query": _safe_query_preview(), "user_agent": request.headers.get("User-Agent", ""), "referer": request.headers.get("Referer"), "accept_language": request.headers.get("Accept-Language"), "accept": request.headers.get("Accept"), "sec_ch_ua": request.headers.get("Sec-CH-UA"), "sec_fetch_site": request.headers.get("Sec-Fetch-Site"), "cookies_present": bool(request.headers.get("Cookie")), "authorization_present": bool(request.headers.get("Authorization")), "header_fingerprint": _header_fingerprint(), "content_type": request.content_type, "body_size": body_size, "body_sha256": body_sha256, "signals": signals, "attack_types": attack_types, "risk_score": 0 if event == "request_completed" else _risk_score(signals, attack_types, event), **extra}
+
+
+def _log_request(event: str = "http_request", **extra: Any) -> None:
+    _json_log(_request_event(event, **extra))
+
+
+def _wordpress_login_page(error: bool = False) -> str:
+    message = '<p id="login_error" class="message">Erro: nome de usuário ou senha incorretos.</p>' if error else ""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Entrar ‹ WordPress</title><style>body{{font-family:system-ui;background:#f0f0f1;display:grid;place-items:center;min-height:100vh}}main{{background:#fff;padding:28px;width:320px;box-shadow:0 1px 4px #9995}}input{{box-sizing:border-box;width:100%;padding:9px;margin:5px 0 14px}}button{{padding:9px 14px;background:#2271b1;color:white;border:0;border-radius:3px}}</style></head><body><main><h1>WordPress</h1>{message}<form method="post" action="/wp-login.php"><label>Nome de usuário ou endereço de e-mail</label><input name="log" autocomplete="username"><label>Senha</label><input type="password" name="pwd" autocomplete="current-password"><label><input type="checkbox" name="rememberme"> Lembrar-me</label><button type="submit">Acessar</button></form><p><a href="/wp-login.php?action=lostpassword">Perdeu a senha?</a></p></main></body></html>"""
+
+
+def _decoy_page(title: str, action: str) -> str:
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>{escape(title)}</title><style>body{{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh}}main{{background:white;padding:28px;width:360px;box-shadow:0 2px 8px #0002}}input{{width:100%;box-sizing:border-box;padding:10px;margin:6px 0 14px}}button{{padding:10px 18px}}</style></head><body><main><h1>{escape(title)}</h1><form method="post" action="{escape(action)}"><label>Usuário</label><input name="username"><label>Senha</label><input name="password" type="password"><button>Entrar</button></form></main></body></html>"""
+
+
+def _dashboard_allowed() -> bool:
+    supplied = request.headers.get("X-Dashboard-Token", "") or request.args.get("token", "")
+    return DASHBOARD_ENABLED and bool(DASHBOARD_TOKEN) and hmac.compare_digest(supplied, DASHBOARD_TOKEN)
+
+
+def _read_events(limit: int = 100) -> list[dict[str, Any]]:
+    if not EVENT_DB_PATH or not os.path.exists(EVENT_DB_PATH):
+        return []
+    with _db_lock, sqlite3.connect(EVENT_DB_PATH) as db:
+        rows = db.execute("SELECT payload FROM events WHERE event != 'request_completed' ORDER BY id DESC LIMIT ?", (min(limit, 500),)).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def _summary(events: list[dict[str, Any]]) -> dict[str, Any]:
+    attacks: dict[str, int] = defaultdict(int)
+    paths: dict[str, int] = defaultdict(int)
+    ips: dict[str, int] = defaultdict(int)
+    for event in events:
+        for attack in event.get("attack_types", []):
+            attacks[attack] += 1
+        path = event.get("path")
+        if path:
+            paths[path] += 1
+        ip = event.get("observed_ip")
+        if ip:
+            ips[ip] += 1
+    return {
+        "total_events": len(events),
+        "high_risk_events": sum(1 for event in events if event.get("risk_score", 0) >= 70),
+        "unique_ips": len(ips),
+        "top_attacks": sorted(attacks.items(), key=lambda item: item[1], reverse=True)[:8],
+        "top_paths": sorted(paths.items(), key=lambda item: item[1], reverse=True)[:8],
+    }
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+
+    @app.before_request
+    def prepare_request() -> Response | None:
+        if request.path == "/healthz":
+            return None
+        cookie = request.cookies.get("hp_session") or secrets.token_urlsafe(18)
+        g.session_cookie = cookie
+        g.session_hash = _hash_identity(cookie)
+        g.request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        g.started_at = time.perf_counter()
+        now = time.monotonic()
+        with _rate_lock:
+            bucket = _rate_state[_observed_ip()]
+            while bucket and now - bucket[0] > RATE_WINDOW:
+                bucket.popleft()
+            if len(bucket) >= RATE_LIMIT:
+                _log_request("rate_limited")
+                return jsonify(error="rate limited"), 429
+            bucket.append(now)
+        return None
+
+    @app.after_request
+    def add_headers(response: Response) -> Response:
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if EXPOSE_VERSION:
+            response.headers["X-Honeypot-Version"] = APP_VERSION
+        if request.path != "/healthz" and not request.cookies.get("hp_session"):
+            response.set_cookie("hp_session", g.get("session_cookie", secrets.token_urlsafe(18)), httponly=True, secure=COOKIE_SECURE, samesite="Lax", max_age=86400)
+        if request.path != "/healthz" and g.get("started_at"):
+            _log_request("request_completed", response_status=response.status_code, duration_ms=round((time.perf_counter() - g.started_at) * 1000, 2))
+        return response
+
+    @app.get("/healthz")
+    def healthz() -> Response:
+        return jsonify(status="ok", service="web-honeypot", version=APP_VERSION, profile=PROFILE)
+
+    @app.route("/robots.txt", methods=["GET", "HEAD"])
+    def robots() -> Response:
+        _log_request("robots_requested")
+        return Response("""User-agent: *
+Disallow: /wp-admin/
+Disallow: /wp-login.php
+Disallow: /xmlrpc.php
+Disallow: /cpanel/
+Disallow: /phpmyadmin/
+Disallow: /backup/
+Disallow: /private/
+Disallow: /.env
+Disallow: /admin-old/
+""", mimetype="text/plain")
+
+    @app.route("/wp-login.php", methods=["GET", "POST"])
+    def wp_login() -> Response:
+        if request.method == "POST":
+            username = request.form.get("log", "")
+            _log_request("wordpress_login_attempt", username_hash=_hash_identity(username) if username else None, username_length=len(username), password_supplied=bool(request.form.get("pwd")), form_fields=sorted(request.form.keys()))
+            return Response(_wordpress_login_page(error=True), mimetype="text/html")
+        _log_request("wordpress_login_page")
+        return Response(_wordpress_login_page(), mimetype="text/html")
+
+    @app.get("/wp-admin/")
+    def wp_admin() -> Response:
+        _log_request("wordpress_admin_probe")
+        return redirect("/wp-login.php?redirect_to=%2Fwp-admin%2F")
+
+    @app.route("/xmlrpc.php", methods=["GET", "POST"])
+    def xmlrpc() -> Response:
+        _log_request("wordpress_xmlrpc_probe")
+        return Response("<?xml version=\"1.0\"?><methodResponse><fault><value><string>Bad Request</string></value></fault></methodResponse>", status=403, mimetype="application/xml")
+
+    @app.route("/cpanel/", methods=["GET", "POST"])
+    @app.route("/phpmyadmin/", methods=["GET", "POST"])
+    @app.route("/admin/", methods=["GET", "POST"])
+    def generic_decoy() -> Response:
+        title = {"/cpanel/": "cPanel", "/phpmyadmin/": "phpMyAdmin", "/admin/": "Admin Portal"}.get(request.path, "Admin Portal")
+        _log_request("decoy_login_attempt" if request.method == "POST" else "decoy_page_probe", decoy=title)
+        return Response(_decoy_page(title, request.path), mimetype="text/html")
+
+    @app.route("/favicon.ico", methods=["GET", "HEAD"])
+    def favicon() -> Response:
+        _log_request("favicon_requested")
+        return Response(status=204)
+
+    @app.get("/dashboard")
+    def dashboard() -> Response:
+        if not _dashboard_allowed():
+            return jsonify(error="not found"), 404
+        events = _read_events(100)
+        summary = _summary(events)
+        response = Response(render_template("dashboard.html", summary=summary, events=events[:50]), mimetype="text/html")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/events")
+    def events() -> Response:
+        if not _dashboard_allowed():
+            return jsonify(error="not found"), 404
+        response = jsonify(events=_read_events(100))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/summary")
+    def summary() -> Response:
+        if not _dashboard_allowed():
+            return jsonify(error="not found"), 404
+        response = jsonify(_summary(_read_events(500)))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.route("/", defaults={"path": ""}, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+    @app.route("/<path:path>", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+    def catch_all(path: str) -> Response:
+        _log_request("http_request")
+        return jsonify(error="Not found"), 404
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))

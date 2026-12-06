@@ -1,0 +1,86 @@
+# Honeypot Toolkit
+
+Reusable, Docker-first web honeypot for defensive security research, attack telemetry and isolated training environments.
+
+> This project is a low-interaction deception service. It simulates common web surfaces, records security telemetry and deliberately does not execute attacker input.
+
+## What it provides
+
+- WordPress-like `/wp-login.php`, `/wp-admin/` and `/xmlrpc.php` surfaces.
+- `robots.txt` decoy paths for reconnaissance experiments.
+- JSON logs with request ID, client IP, forwarded IP, method, path, query, User-Agent, body size/hash and detection signals.
+- Attack classification (`scanner`, path traversal, SQL injection, XSS and command-injection patterns) with a bounded risk score.
+- Header fingerprint, language/browser hints, cookie/auth presence and a trusted-proxy-aware observed IP.
+- Optional SQLite event store, protected dashboard and JSON event API.
+- Optional local MaxMind GeoIP enrichment; no IP is sent to an external geolocation service.
+- Additional decoy surfaces for cPanel, phpMyAdmin and generic admin portals.
+- Username correlation using a short salted hash; passwords and raw request bodies are never stored.
+- Safe Docker defaults: non-root user, read-only filesystem, dropped Linux capabilities, resource limits and no-new-privileges.
+- Health check and local tests.
+
+## Run locally
+
+Requirements: Docker Desktop or Rancher Desktop with Docker enabled.
+
+```bash
+docker compose up -d --build
+docker logs -f honeypot-toolkit-web
+```
+
+Open `http://localhost:8080/wp-login.php` or test from PowerShell:
+
+```powershell
+curl.exe http://localhost:8080/robots.txt
+curl.exe -A "sqlmap/1.8" http://localhost:8080/wp-admin/
+curl.exe -X POST http://localhost:8080/wp-login.php -d "log=admin&pwd=synthetic-test-only"
+```
+
+For a deployment behind a proxy that you control, enable `TRUST_PROXY=true` so the
+first address in `X-Forwarded-For` becomes `observed_ip`. Do not enable this on a
+directly exposed container: clients can forge that header.
+
+Stop it with:
+
+```bash
+docker compose down
+```
+
+### Local dashboard
+
+Copy `.env.example` to `.env`, set a long `DASHBOARD_TOKEN`, and start the service again. Then open:
+
+```text
+http://localhost:8080/dashboard?token=YOUR_TOKEN
+http://localhost:8080/events?token=YOUR_TOKEN
+http://localhost:8080/summary?token=YOUR_TOKEN
+```
+
+Events are stored in `data/events.sqlite3`, which is ignored by Git. Keep the dashboard disabled or behind a private network when the honeypot is public.
+
+Set `WEBHOOK_URL` to an authorized internal webhook to receive redacted alerts for events at or above `ALERT_MIN_RISK`. Webhook delivery is disabled by default.
+
+### GeoIP
+
+Place a MaxMind GeoLite2 City database at `geoip/GeoLite2-City.mmdb` and set `GEOIP_DB=/geoip/GeoLite2-City.mmdb`. Private lab addresses such as `10.0.2.15` and `192.168.x.x` intentionally return no location. GeoIP is approximate and should not be treated as proof of identity.
+
+## Run tests
+
+```bash
+python -m venv .venv
+python -m pip install -r requirements.txt
+python -m pytest
+```
+
+## Event privacy
+
+Logs are telemetry, not a data-exfiltration mechanism. The default implementation intentionally omits raw passwords and request bodies, redacts sensitive query values, and stores only a salted short hash for usernames and header correlation. Deployers are responsible for lawful collection, retention, access control and privacy notices appropriate to their jurisdiction.
+
+Do not connect this service to production databases, internal APIs, cloud metadata endpoints or real credentials. Deploy it on an isolated host or network and treat every request as untrusted.
+
+## Roadmap
+
+- Pluggable decoy profiles for WordPress, cPanel and generic admin portals.
+- Configurable detection rules and JSONL file export.
+- Alert webhooks with explicit opt-in and redacted payloads.
+- OpenTelemetry/SIEM adapters.
+- Helm chart and hardened reverse-proxy example.

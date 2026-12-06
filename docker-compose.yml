@@ -1,0 +1,40 @@
+services:
+  web-honeypot:
+    build: .
+    image: honeypot-toolkit/web-honeypot:local
+    container_name: honeypot-toolkit-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      IDENTITY_SALT: ${IDENTITY_SALT:-change-this-local-salt}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      EVENT_DB_PATH: ${EVENT_DB_PATH:-/data/events.sqlite3}
+      GEOIP_DB: ${GEOIP_DB:-/geoip/GeoLite2-City.mmdb}
+      DASHBOARD_ENABLED: ${DASHBOARD_ENABLED:-false}
+      DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}
+      RATE_LIMIT: ${RATE_LIMIT:-120}
+      RATE_WINDOW: ${RATE_WINDOW:-60}
+      EXPOSE_VERSION: ${EXPOSE_VERSION:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      ALERT_MIN_RISK: ${ALERT_MIN_RISK:-70}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    volumes:
+      - ./data:/data
+      - ./geoip:/geoip:ro
+    networks:
+      - honeypot_net
+
+networks:
+  honeypot_net:
+    name: honeypot-toolkit-net
