@@ -13,6 +13,9 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-false}
       EVENT_DB_PATH: ${EVENT_DB_PATH:-/data/events.sqlite3}
       GEOIP_DB: ${GEOIP_DB:-/geoip/GeoLite2-City.mmdb}
+      GEOIP_ASN_DB: ${GEOIP_ASN_DB:-/geoip/GeoLite2-ASN.mmdb}
+      ENABLE_REVERSE_DNS: ${ENABLE_REVERSE_DNS:-false}
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
       DASHBOARD_ENABLED: ${DASHBOARD_ENABLED:-false}
       DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:-}
       RATE_LIMIT: ${RATE_LIMIT:-120}

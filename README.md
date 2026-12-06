@@ -19,11 +19,13 @@ Reusable, Docker-first web honeypot for defensive security research, attack tele
 - Header fingerprint, language/browser hints, cookie/auth presence and a trusted-proxy-aware observed IP.
 - Optional SQLite event store, protected dashboard and JSON event API.
 - Optional local MaxMind GeoIP enrichment; no IP is sent to an external geolocation service.
+- Optional ASN/organization enrichment with a local MaxMind ASN database and opt-in reverse DNS.
 - Additional decoy surfaces for cPanel, phpMyAdmin and generic admin portals.
 - Username correlation using a short salted hash; passwords and raw request bodies are never stored.
 - Safe Docker defaults: non-root user, read-only filesystem, dropped Linux capabilities, resource limits and no-new-privileges.
 - Health check and local tests.
 - Configurable public service name so deployments do not expose the toolkit project name.
+- Dashboard event details, source timelines, advanced filters, JSON/CSV export and configurable event retention.
 
 ## Run locally
 
@@ -50,6 +52,9 @@ Set `PUBLIC_SERVICE_NAME` to the generic name used by the isolated decoy, for ex
 `customer-portal` or `partner-login`. The default health response intentionally does
 not expose the toolkit version or decoy profile; set `EXPOSE_VERSION=true` only for
 local diagnostics.
+
+The dashboard supports event details, a correlated source timeline, method/risk filters,
+and JSON/CSV export. Exported data keeps the same redaction rules as the event store.
 
 Stop it with:
 
@@ -86,6 +91,10 @@ Set `WEBHOOK_URL` to an authorized internal webhook to receive redacted alerts f
 
 Place a MaxMind GeoLite2 City database at `geoip/GeoLite2-City.mmdb` and set `GEOIP_DB=/geoip/GeoLite2-City.mmdb`. Private lab addresses such as `10.0.2.15` and `192.168.x.x` intentionally return no location. GeoIP is approximate and should not be treated as proof of identity.
 
+For ASN and organization data, place a compatible ASN database at `geoip/GeoLite2-ASN.mmdb` and set `GEOIP_ASN_DB=/geoip/GeoLite2-ASN.mmdb`. Reverse DNS is disabled by default; enable `ENABLE_REVERSE_DNS=true` only when DNS lookups are acceptable in the deployment. Both enrichments are best-effort and do not identify a person.
+
+Set `EVENT_RETENTION_DAYS` to the desired number of days for automatic cleanup. The default is `30`; set it to `0` to disable cleanup. Retention is enforced during event writes and is not a substitute for a formal retention policy.
+
 ## Run tests
 
 ```bash
@@ -93,6 +102,16 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 python -m pytest
 ```
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Docker/Rancher operations](docs/OPERATIONS.md)
+- [Local testing guide](docs/TESTING.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
 
 ## Event privacy
 
