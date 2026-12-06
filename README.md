@@ -1,5 +1,11 @@
 # Honeypot Toolkit
 
+[![CI](https://img.shields.io/github/actions/workflow/status/luismpenholato/honeypot-toolkit/ci.yml?branch=main&label=CI)](https://github.com/luismpenholato/honeypot-toolkit/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/get-started/)
+[![Latest release](https://img.shields.io/github/v/release/luismpenholato/honeypot-toolkit?display_name=tag&sort=semver)](https://github.com/luismpenholato/honeypot-toolkit/releases)
+
 Reusable, Docker-first web honeypot for defensive security research, attack telemetry and isolated training environments.
 
 > This project is a low-interaction deception service. It simulates common web surfaces, records security telemetry and deliberately does not execute attacker input.
