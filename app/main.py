@@ -28,7 +28,7 @@ except ImportError:
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 logger = logging.getLogger("honeypot")
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
 PUBLIC_SERVICE_NAME = os.getenv("PUBLIC_SERVICE_NAME", "customer-portal")
 MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
