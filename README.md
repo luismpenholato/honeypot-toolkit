@@ -103,6 +103,16 @@ python -m pip install -r requirements.txt
 python -m pytest
 ```
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Docker/Rancher operations](docs/OPERATIONS.md)
+- [Local testing guide](docs/TESTING.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
+
 ## Event privacy
 
 Logs are telemetry, not a data-exfiltration mechanism. The default implementation intentionally omits raw passwords and request bodies, redacts sensitive query values, and stores only a salted short hash for usernames and header correlation. Deployers are responsible for lawful collection, retention, access control and privacy notices appropriate to their jurisdiction.
