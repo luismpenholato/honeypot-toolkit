@@ -28,7 +28,7 @@ except ImportError:
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 logger = logging.getLogger("honeypot")
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
 MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
 IDENTITY_SALT = os.getenv("IDENTITY_SALT", "local-development-salt")
