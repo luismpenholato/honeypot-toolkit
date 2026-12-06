@@ -38,12 +38,20 @@
     ul { list-style:none; padding:0; margin:0; }
     li { display:flex; justify-content:space-between; gap:1rem; padding:.55rem 0; border-bottom:1px solid var(--line); }
     .table-wrap { overflow:auto; }
+    .scroll-table { max-height:520px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
     table { width:100%; border-collapse:collapse; font-size:.86rem; }
     th, td { text-align:left; padding:.6rem .4rem; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; }
-    th { color:var(--muted); font-size:.72rem; letter-spacing:.05em; text-transform:uppercase; }
+    th { color:var(--muted); font-size:.72rem; letter-spacing:.05em; text-transform:uppercase; position:sticky; top:0; background:var(--panel); z-index:1; }
     .badge { display:inline-block; padding:.18rem .5rem; border-radius:999px; background:#fee2e2; color:var(--danger); font-size:.75rem; font-weight:700; }
     [data-theme="dark"] .badge { background:#7f1d1d; color:#fecaca; }
     .mono { font-family:Consolas,"Courier New",monospace; }
+    .filters { display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; margin-bottom:.8rem; }
+    input, select { border:1px solid var(--line); border-radius:8px; padding:.6rem .7rem; color:var(--ink); background:var(--bg); font:inherit; }
+    input[type="search"] { flex:1 1 280px; min-width:220px; }
+    .filters button { color:var(--ink); border-color:var(--line); background:var(--bg); }
+    .pager { display:flex; gap:.6rem; align-items:center; justify-content:flex-end; margin-top:.8rem; }
+    .pager button:disabled { opacity:.45; cursor:not-allowed; }
+    .note { color:var(--muted); font-size:.8rem; margin:.3rem 0 1rem; }
     @media (max-width:800px) { .grid { grid-template-columns:1fr; } main { padding:1rem; } header { padding:1.5rem 1rem 2rem; } }
   </style>
 </head>
@@ -68,18 +76,31 @@
       <article class="panel"><h2>Most requested routes</h2><div id="paths" class="bar-list"></div></article>
       <article class="panel"><h2>Risk overview</h2><div class="risk" style="--risk:{{ 100 if summary.high_risk_events else 0 }}" data-label="{{ summary.high_risk_events }}"></div><p class="muted" style="text-align:center">High-risk events in the current event window</p></article>
     </section>
-    <section class="panel" style="margin-top:1rem"><h2>Recent events</h2><div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Observed IP</th><th>Event</th><th>Route</th><th>Risk</th><th>Attack types</th><th>Latency</th></tr></thead><tbody>
-      {% for event in events %}<tr><td class="mono">{{ event.timestamp }}</td><td class="mono">{{ event.observed_ip }}</td><td>{{ event.event }}</td><td class="mono">{{ event.path }}</td><td><span class="badge">{{ event.risk_score }}</span></td><td>{{ event.attack_types|join(', ') or '—' }}</td><td>{{ event.duration_ms|default('—') }}{% if event.duration_ms is defined %} ms{% endif %}</td></tr>{% endfor %}
-    </tbody></table></div></section>
+    <section class="panel" style="margin-top:1rem"><h2>Observed actors</h2><p class="note">A source is grouped by observed IP and browser/header fingerprint. This is telemetry, not proof of a person's identity.</p><div class="scroll-table"><table><thead><tr><th>Observed IP</th><th>Geo</th><th>Events</th><th>Max risk</th><th>Attack types</th><th>Fingerprint</th><th>User-Agent</th><th>Last seen</th></tr></thead><tbody id="actors-body"></tbody></table></div></section>
+    <section class="panel" style="margin-top:1rem"><h2>Recent events</h2><div class="filters"><input id="event-search" type="search" placeholder="Search IP, route, event, User-Agent..."><select id="attack-filter"><option value="">All attack types</option>{% for attack, count in summary.top_attacks %}<option value="{{ attack }}">{{ attack }}</option>{% endfor %}</select><select id="page-size"><option value="25">25 per page</option><option value="50">50 per page</option><option value="100">100 per page</option></select></div><div class="table-wrap"><div class="scroll-table"><table><thead><tr><th>Time (UTC)</th><th>Observed IP</th><th>Event</th><th>Route</th><th>Risk</th><th>Attack types</th><th>Latency</th></tr></thead><tbody id="events-body"></tbody></table></div></div><div class="pager"><span id="event-count" class="muted"></span><button id="prev-page" type="button">← Previous</button><span id="page-label" class="muted"></span><button id="next-page" type="button">Next →</button></div></section>
   </main>
   <script>
     const summary = {{ summary|tojson }};
+    const initialEvents = {{ event_data|tojson }};
+    const initialActors = {{ actors|tojson }};
+    const escapeHtml = value => String(value ?? '—').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
     const renderBars = (target, rows, color) => {
       const max = Math.max(...rows.map(row => row[1]), 1);
       document.getElementById(target).innerHTML = rows.length ? rows.map(row => `<div class="bar-row"><span title="${row[0]}">${row[0]}</span><div class="bar-track"><div class="bar-fill ${color || ''}" style="width:${row[1] / max * 100}%"></div></div><b>${row[1]}</b></div>`).join('') : '<span class="muted">No data yet.</span>';
     };
     renderBars('attacks', summary.top_attacks, 'high');
     renderBars('paths', summary.top_paths, 'low');
+    const geoLabel = geo => geo ? [geo.city, geo.region, geo.country_name || geo.country].filter(Boolean).join(', ') : 'Private/unknown';
+    const renderActors = rows => { document.getElementById('actors-body').innerHTML = rows.length ? rows.map(actor => `<tr><td class="mono">${escapeHtml(actor.observed_ip)}</td><td>${escapeHtml(geoLabel(actor.geo))}</td><td>${actor.events}</td><td><span class="badge">${actor.max_risk}</span></td><td>${escapeHtml(actor.attack_types.join(', ') || '—')}</td><td class="mono" title="${escapeHtml(actor.header_fingerprint)}">${escapeHtml(actor.header_fingerprint)}</td><td title="${escapeHtml(actor.user_agent)}">${escapeHtml(actor.user_agent)}</td><td class="mono">${escapeHtml(actor.last_seen)}</td></tr>`).join('') : '<tr><td colspan="8" class="muted">No observed sources yet.</td></tr>'; };
+    const renderEvents = data => { const start = data.total ? ((data.page - 1) * data.page_size) + 1 : 0; const end = Math.min(data.page * data.page_size, data.total); document.getElementById('events-body').innerHTML = data.events.length ? data.events.map(event => `<tr><td class="mono">${escapeHtml(event.timestamp)}</td><td class="mono">${escapeHtml(event.observed_ip)}</td><td>${escapeHtml(event.event)}</td><td class="mono">${escapeHtml(event.path)}</td><td><span class="badge">${escapeHtml(event.risk_score)}</span></td><td>${escapeHtml((event.attack_types || []).join(', ') || '—')}</td><td>${event.duration_ms === undefined ? '—' : escapeHtml(event.duration_ms + ' ms')}</td></tr>`).join('') : '<tr><td colspan="7" class="muted">No matching events.</td></tr>'; document.getElementById('event-count').textContent = `Showing ${start}-${end} of ${data.total}`; document.getElementById('page-label').textContent = `Page ${data.page} of ${data.pages}`; document.getElementById('prev-page').disabled = data.page <= 1; document.getElementById('next-page').disabled = data.page >= data.pages; };
+    renderActors(initialActors); renderEvents(initialEvents);
+    let currentPage = 1, searchTimer;
+    const loadEvents = () => { const params = new URLSearchParams({ token: new URLSearchParams(location.search).get('token') || '', page: currentPage, page_size: document.getElementById('page-size').value, q: document.getElementById('event-search').value, attack: document.getElementById('attack-filter').value }); fetch(`/events?${params}`).then(response => response.ok ? response.json() : Promise.reject(response)).then(renderEvents).catch(() => { document.getElementById('event-count').textContent = 'Could not load events'; }); };
+    document.getElementById('event-search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { currentPage = 1; loadEvents(); }, 300); };
+    document.getElementById('attack-filter').onchange = () => { currentPage = 1; loadEvents(); };
+    document.getElementById('page-size').onchange = () => { currentPage = 1; loadEvents(); };
+    document.getElementById('prev-page').onclick = () => { if (currentPage > 1) { currentPage--; loadEvents(); } };
+    document.getElementById('next-page').onclick = () => { currentPage++; loadEvents(); };
     const root = document.documentElement;
     const setTheme = theme => { root.dataset.theme = theme; document.getElementById('theme-toggle').textContent = theme === 'dark' ? '☀️ Light theme' : '🌙 Dark theme'; localStorage.setItem('honeypot-theme', theme); };
     setTheme(localStorage.getItem('honeypot-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));

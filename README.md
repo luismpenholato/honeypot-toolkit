@@ -57,6 +57,17 @@ http://localhost:8080/summary?token=YOUR_TOKEN
 
 Events are stored in `data/events.sqlite3`, which is ignored by Git. Keep the dashboard disabled or behind a private network when the honeypot is public.
 
+The dashboard includes a search box, attack-type filter, paginated event table with scroll, and an **Observed actors** table. An actor is only a correlation of an observed IP and a header fingerprint; it does not identify a person. The table can show an approximate city/country only when a local MaxMind database is installed and the source IP is public. Private addresses such as `127.0.0.1`, Docker bridge addresses and VirtualBox NAT addresses cannot be geolocated.
+
+To start a clean local lab, stop the container first and remove only the local event database:
+
+```powershell
+docker compose down
+Remove-Item .\data\events.sqlite3 -ErrorAction SilentlyContinue
+```
+
+The database persists between runs by design, so old synthetic scans can otherwise remain visible in the dashboard.
+
 Set `WEBHOOK_URL` to an authorized internal webhook to receive redacted alerts for events at or above `ALERT_MIN_RISK`. Webhook delivery is disabled by default.
 
 ### GeoIP

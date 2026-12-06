@@ -28,7 +28,7 @@ except ImportError:
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 logger = logging.getLogger("honeypot")
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
 MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
 IDENTITY_SALT = os.getenv("IDENTITY_SALT", "local-development-salt")
@@ -193,6 +193,49 @@ def _read_events(limit: int = 100) -> list[dict[str, Any]]:
     return [json.loads(row[0]) for row in rows]
 
 
+def _event_matches(event: dict[str, Any], query: str = "", ip: str = "", attack: str = "") -> bool:
+    if ip and event.get("observed_ip") != ip:
+        return False
+    if attack and attack not in event.get("attack_types", []):
+        return False
+    if not query:
+        return True
+    searchable = " ".join(str(event.get(field, "")) for field in ("event", "path", "observed_ip", "client_ip", "user_agent", "referer", "header_fingerprint", "signals", "attack_types")).lower()
+    return query.lower() in searchable
+
+
+def _query_events(page: int = 1, page_size: int = 25, query: str = "", ip: str = "", attack: str = "") -> dict[str, Any]:
+    all_events = _read_events(5000)
+    filtered = [event for event in all_events if _event_matches(event, query=query, ip=ip, attack=attack)]
+    total = len(filtered)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(max(page, 1), pages)
+    start = (page - 1) * page_size
+    return {"events": filtered[start:start + page_size], "page": page, "page_size": page_size, "total": total, "pages": pages, "query": query, "ip": ip, "attack": attack}
+
+
+def _actors(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in events:
+        ip = event.get("observed_ip") or "unknown"
+        fingerprint = event.get("header_fingerprint") or "unknown"
+        key = (ip, fingerprint)
+        actor = grouped.setdefault(key, {"observed_ip": ip, "geo": event.get("geo"), "header_fingerprint": fingerprint, "user_agent": event.get("user_agent") or "—", "events": 0, "max_risk": 0, "attack_types": set(), "first_seen": event.get("timestamp"), "last_seen": event.get("timestamp")})
+        actor["events"] += 1
+        actor["max_risk"] = max(actor["max_risk"], int(event.get("risk_score") or 0))
+        actor["attack_types"].update(event.get("attack_types", []))
+        timestamp = event.get("timestamp") or ""
+        if timestamp and (not actor["first_seen"] or timestamp < actor["first_seen"]):
+            actor["first_seen"] = timestamp
+        if timestamp and (not actor["last_seen"] or timestamp > actor["last_seen"]):
+            actor["last_seen"] = timestamp
+    result = []
+    for actor in grouped.values():
+        actor["attack_types"] = sorted(actor["attack_types"])
+        result.append(actor)
+    return sorted(result, key=lambda item: (item["max_risk"], item["events"]), reverse=True)[:100]
+
+
 def _summary(events: list[dict[str, Any]]) -> dict[str, Any]:
     attacks: dict[str, int] = defaultdict(int)
     paths: dict[str, int] = defaultdict(int)
@@ -307,9 +350,9 @@ Disallow: /admin-old/
     def dashboard() -> Response:
         if not _dashboard_allowed():
             return jsonify(error="not found"), 404
-        events = _read_events(100)
+        events = _read_events(5000)
         summary = _summary(events)
-        response = Response(render_template("dashboard.html", summary=summary, events=events[:50]), mimetype="text/html")
+        response = Response(render_template("dashboard.html", summary=summary, event_data=_query_events(page=1, page_size=25), actors=_actors(events)), mimetype="text/html")
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -317,7 +360,20 @@ Disallow: /admin-old/
     def events() -> Response:
         if not _dashboard_allowed():
             return jsonify(error="not found"), 404
-        response = jsonify(events=_read_events(100))
+        try:
+            page = int(request.args.get("page", "1"))
+            page_size = min(max(int(request.args.get("page_size", "25")), 10), 100)
+        except ValueError:
+            return jsonify(error="invalid pagination"), 400
+        response = jsonify(_query_events(page=page, page_size=page_size, query=request.args.get("q", "")[:120], ip=request.args.get("ip", "")[:64], attack=request.args.get("attack", "")[:64]))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/actors")
+    def actors() -> Response:
+        if not _dashboard_allowed():
+            return jsonify(error="not found"), 404
+        response = jsonify(actors=_actors(_read_events(5000)))
         response.headers["Cache-Control"] = "no-store"
         return response
 
