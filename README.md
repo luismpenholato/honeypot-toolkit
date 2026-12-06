@@ -23,6 +23,7 @@ Reusable, Docker-first web honeypot for defensive security research, attack tele
 - Username correlation using a short salted hash; passwords and raw request bodies are never stored.
 - Safe Docker defaults: non-root user, read-only filesystem, dropped Linux capabilities, resource limits and no-new-privileges.
 - Health check and local tests.
+- Configurable public service name so deployments do not expose the toolkit project name.
 
 ## Run locally
 
@@ -44,6 +45,11 @@ curl.exe -X POST http://localhost:8080/wp-login.php -d "log=admin&pwd=synthetic-
 For a deployment behind a proxy that you control, enable `TRUST_PROXY=true` so the
 first address in `X-Forwarded-For` becomes `observed_ip`. Do not enable this on a
 directly exposed container: clients can forge that header.
+
+Set `PUBLIC_SERVICE_NAME` to the generic name used by the isolated decoy, for example
+`customer-portal` or `partner-login`. The default health response intentionally does
+not expose the toolkit version or decoy profile; set `EXPOSE_VERSION=true` only for
+local diagnostics.
 
 Stop it with:
 

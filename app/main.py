@@ -28,8 +28,9 @@ except ImportError:
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 logger = logging.getLogger("honeypot")
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 PROFILE = os.getenv("DECOY_PROFILE", "wordpress")
+PUBLIC_SERVICE_NAME = os.getenv("PUBLIC_SERVICE_NAME", "customer-portal")
 MAX_INSPECT_BYTES = int(os.getenv("MAX_INSPECT_BYTES", "65536"))
 IDENTITY_SALT = os.getenv("IDENTITY_SALT", "local-development-salt")
 TRUST_PROXY = os.getenv("TRUST_PROXY", "false").lower() in {"1", "true", "yes"}
@@ -297,7 +298,10 @@ def create_app() -> Flask:
 
     @app.get("/healthz")
     def healthz() -> Response:
-        return jsonify(status="ok", service="web-honeypot", version=APP_VERSION, profile=PROFILE)
+        payload = {"status": "ok", "service": PUBLIC_SERVICE_NAME}
+        if EXPOSE_VERSION:
+            payload.update(version=APP_VERSION, profile=PROFILE)
+        return jsonify(payload)
 
     @app.route("/robots.txt", methods=["GET", "HEAD"])
     def robots() -> Response:
